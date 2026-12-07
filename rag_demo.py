@@ -121,6 +121,7 @@ def print_result(
     if not result.retrieved_documents:
         print("No documents retrieved.")
 
+    context_ids = {document["id"] for document in result.context_documents}
     for rank, document in enumerate(
         result.retrieved_documents,
         start=1
@@ -128,6 +129,7 @@ def print_result(
 
         print(f"Rank {rank}: {document['title']}")
         print(f"Document ID: {document['id']}")
+        print(f"Included in LLM context: {document['id'] in context_ids}")
         print_document_scores(document)
 
         if document.get("source"):
@@ -210,6 +212,9 @@ def print_result(
         f"{len(result.retrieved_documents)}"
     )
 
+    print(f"Context documents: {len(result.context_documents)}")
+    print(f"Omitted by context budget: {len(result.retrieved_documents) - len(result.context_documents)}")
+    print(f"Prompt budget (byte proxy): {result.prompt_bytes}/{result.prompt_budget}")
     print(f"Cited sources: {len(result.sources)}")
     print(f"Answered: {result.answer is not None}\n")
 
@@ -285,7 +290,8 @@ def main():
             score_threshold=args.threshold,
             retrieval_mode=args.retrieval,
             candidate_k=args.candidate_k,
-            rrf_k=args.rrf_k
+            rrf_k=args.rrf_k,
+            context_window=args.context
         )
 
         if args.retrieval == "hybrid":
