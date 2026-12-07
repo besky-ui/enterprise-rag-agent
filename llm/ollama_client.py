@@ -10,7 +10,7 @@ class OllamaClient:
     def __init__(
         self,
         model: str = "qwen2.5:1.5b",
-        base_url: str = "http://localhost:11434",
+        base_url: str = "http://127.0.0.1:11434",
         temperature: float = 0.3,
         context_window: int = 2048,
         keep_alive: str = "10m",
@@ -23,18 +23,26 @@ class OllamaClient:
         self.keep_alive = keep_alive
         self.timeout = timeout
 
-    def chat(self, messages: list[dict[str, str]]) -> dict:
+    def _build_payload(
+        self,
+        messages: list[dict[str, str]],
+        stream: bool = False
+    ) -> dict:
 
-        payload = {
+        return {
             "model": self.model,
             "messages": messages,
-            "stream": False,
+            "stream": stream,
             "keep_alive": self.keep_alive,
             "options": {
                 "temperature": self.temperature,
                 "num_ctx": self.context_window
             }
         }
+
+    def chat(self, messages: list[dict[str, str]]) -> dict:
+
+        payload = self._build_payload(messages)
 
         try:
             response = requests.post(
@@ -44,8 +52,12 @@ class OllamaClient:
             )
 
             response.raise_for_status()
+            result = response.json()
 
-            return response.json()
+            if "error" in result:
+                raise RuntimeError(result["error"])
+
+            return result
 
         except requests.exceptions.Timeout as error:
             raise RuntimeError(
@@ -67,16 +79,10 @@ class OllamaClient:
         messages: list[dict[str, str]]
     ) -> Iterator[dict]:
 
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "stream": True,
-            "keep_alive": self.keep_alive,
-            "options": {
-                "temperature": self.temperature,
-                "num_ctx": self.context_window
-            }
-        }
+        payload = self._build_payload(
+            messages,
+            stream=True
+        )
 
         try:
             with requests.post(

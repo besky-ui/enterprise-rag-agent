@@ -1,14 +1,48 @@
 
+import argparse
 import time
 
 from llm.ollama_client import OllamaClient
 
 
+def parse_arguments():
+
+    parser = argparse.ArgumentParser(
+        description="Enterprise RAG Agent"
+    )
+
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="qwen2.5:1.5b",
+        help="Ollama model to use"
+    )
+
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=0.3,
+        help="Model sampling temperature"
+    )
+
+    parser.add_argument(
+        "--context",
+        type=int,
+        default=2048,
+        help="Model context window size"
+    )
+
+    return parser.parse_args()
+
+
 def main():
 
+    args = parse_arguments()
+
     client = OllamaClient(
-        model="qwen2.5:1.5b",
-        temperature=0.3
+        model=args.model,
+        temperature=args.temperature,
+        context_window=args.context
     )
 
     messages = [
@@ -20,14 +54,23 @@ def main():
 
     print("\n--- ENTERPRISE RAG AGENT ---")
     print(f"Model: {client.model}")
+    print(f"Base URL: {client.base_url}")
+    print(f"Temperature: {client.temperature}")
+    print(f"Context window: {client.context_window}")
     print("Streaming: Enabled")
     print("Type 'exit' to quit or 'clear' to reset the conversation.\n")
 
     while True:
 
-        user_input = input("You: ").strip()
+        try:
+            user_input = input("You: ").strip()
+
+        except (KeyboardInterrupt, EOFError):
+            print("\nSession ended.")
+            break
 
         if user_input.lower() == "exit":
+            print("Session ended.")
             break
 
         if user_input.lower() == "clear":
@@ -79,10 +122,28 @@ def main():
             })
 
             total_time = end_time - start_time
-            load_time = final_chunk.get("load_duration", 0) / 1e9
-            eval_time = final_chunk.get("eval_duration", 0) / 1e9
+
+            server_time = (
+                final_chunk.get("total_duration", 0) / 1e9
+            )
+
+            load_time = (
+                final_chunk.get("load_duration", 0) / 1e9
+            )
+
+            prompt_eval_time = (
+                final_chunk.get("prompt_eval_duration", 0) / 1e9
+            )
+
+            eval_time = (
+                final_chunk.get("eval_duration", 0) / 1e9
+            )
+
             tokens = final_chunk.get("eval_count", 0)
-            prompt_tokens = final_chunk.get("prompt_eval_count", 0)
+
+            prompt_tokens = final_chunk.get(
+                "prompt_eval_count", 0
+            )
 
             speed = tokens / eval_time if eval_time > 0 else 0
 
@@ -91,8 +152,11 @@ def main():
             if ttft is not None:
                 print(f"Time to First Token: {ttft:.3f} s")
 
-            print(f"Total duration: {total_time:.2f} s")
-            print(f"Model loading time: {load_time:.2f} s")
+            print(f"Total duration (client): {total_time:.3f} s")
+            print(f"Total duration (server): {server_time:.3f} s")
+            print(f"Model loading time: {load_time:.3f} s")
+            print(f"Prompt evaluation time: {prompt_eval_time:.3f} s")
+            print(f"Generation time: {eval_time:.3f} s")
             print(f"Prompt tokens: {prompt_tokens}")
             print(f"Generated tokens: {tokens}")
             print(f"Generation speed: {speed:.2f} tokens/s")
@@ -101,6 +165,10 @@ def main():
         except RuntimeError as error:
             messages.pop()
             print(f"\nError: {error}\n")
+
+        except KeyboardInterrupt:
+            messages.pop()
+            print("\nGeneration interrupted.\n")
 
 
 if __name__ == "__main__":
