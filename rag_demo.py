@@ -15,7 +15,6 @@ def parse_arguments():
 
     parser.add_argument(
         "--model",
-        type=str,
         default="qwen2.5:7b"
     )
 
@@ -23,6 +22,15 @@ def parse_arguments():
         "--context",
         type=int,
         default=4096
+    )
+
+    parser.add_argument(
+        "--collection",
+        choices=[
+            "enterprise_documents",
+            "enterprise_files"
+        ],
+        default="enterprise_documents"
     )
 
     parser.add_argument(
@@ -44,14 +52,15 @@ def parse_arguments():
             "hr",
             "it",
             "ai",
-            "finance"
+            "finance",
+            "general"
         ],
         default=None
     )
 
     parser.add_argument(
         "--language",
-        choices=["en", "de"],
+        choices=["en", "de", "unknown"],
         default=None
     )
 
@@ -84,7 +93,6 @@ def print_result(
     print("\n--- RETRIEVED DOCUMENTS ---\n")
 
     if not result.retrieved_documents:
-
         print("No documents retrieved.")
 
     for rank, document in enumerate(
@@ -92,25 +100,23 @@ def print_result(
         start=1
     ):
 
-        print(
-            f"Rank {rank}: "
-            f"{document['title']}"
-        )
+        print(f"Rank {rank}: {document['title']}")
+        print(f"Document ID: {document['id']}")
+        print(f"Similarity: {document['score']:.6f}")
 
-        print(
-            f"Document ID: {document['id']}"
-        )
+        if document.get("source"):
+            print(f"File: {document['source']}")
 
-        print(
-            f"Similarity: "
-            f"{document['score']:.6f}"
-        )
+        if document.get("page_number") is not None:
+            print(f"Page: {document['page_number']}")
+
+        if document.get("chunk_index") is not None:
+            print(
+                f"Chunk: {document['chunk_index'] + 1}"
+            )
 
         if show_context:
-
-            print(
-                f"Content: {document['text']}"
-            )
+            print(f"Content: {document['text']}")
 
         print()
 
@@ -123,43 +129,35 @@ def print_result(
             "on the available documents."
         )
 
-        print(
-            f"\nReason: {result.rejection_reason}"
-        )
+        print(f"\nReason: {result.rejection_reason}")
 
     else:
-
         print(result.answer)
 
     print("\n--- SOURCES ---\n")
 
     if not result.sources:
-
         print("No sources cited.")
 
     for source in result.sources:
 
-        print(
-            f"[{source['id']}] "
-            f"{source['title']}"
-        )
+        print(f"[{source['id']}] {source['title']}")
+        print(f"Similarity: {source['score']:.6f}")
+        print(f"Category: {source.get('category')}")
+        print(f"Language: {source.get('language')}")
 
-        print(
-            f"Similarity: "
-            f"{source['score']:.6f}"
-        )
+        if source.get("source"):
+            print(f"File: {source['source']}")
 
-        print(
-            f"Category: {source.get('category')}"
-        )
+        if source.get("page_number") is not None:
+            print(f"Page: {source['page_number']}")
 
-        print(
-            f"Language: {source.get('language')}"
-        )
+        if source.get("chunk_index") is not None:
+            print(f"Chunk: {source['chunk_index'] + 1}")
 
         print()
 
-    print("\n--- PERFORMANCE METRICS ---")
+    print("--- PERFORMANCE METRICS ---")
 
     print(
         f"Query embedding: "
@@ -186,13 +184,8 @@ def print_result(
         f"{len(result.retrieved_documents)}"
     )
 
-    print(
-        f"Cited sources: {len(result.sources)}"
-    )
-
-    print(
-        f"Answered: {result.answer is not None}\n"
-    )
+    print(f"Cited sources: {len(result.sources)}")
+    print(f"Answered: {result.answer is not None}\n")
 
 
 def main():
@@ -201,7 +194,10 @@ def main():
 
     embedding_client = EmbeddingClient()
 
-    vector_store = QdrantVectorStore()
+    vector_store = QdrantVectorStore(
+        collection_name=args.collection,
+        vector_size=1024
+    )
 
     llm_client = OllamaClient(
         model=args.model,
@@ -219,25 +215,25 @@ def main():
 
     print("\n--- ENTERPRISE RAG AGENT ---")
     print(f"LLM: {llm_client.model}")
-
-    print(
-        f"Embedding model: {embedding_client.model}"
-    )
-
-    print(
-        f"Vector database: {vector_store.url}"
-    )
-
-    print(
-        f"Collection: {vector_store.collection_name}"
-    )
-
+    print(f"Embedding model: {embedding_client.model}")
+    print(f"Vector database: {vector_store.url}")
+    print(f"Collection: {vector_store.collection_name}")
     print(f"Context window: {args.context}")
     print(f"Top-k: {args.top_k}")
     print(f"Similarity threshold: {args.threshold}")
     print(f"Filters: {filters or 'None'}")
 
     try:
+
+        if not vector_store.client.collection_exists(
+            collection_name=args.collection
+        ):
+
+            raise RuntimeError(
+                f"Collection does not exist: "
+                f"{args.collection}. "
+                "Index your documents first."
+            )
 
         vector_store.ensure_collection()
 
@@ -246,13 +242,10 @@ def main():
         if document_count == 0:
 
             raise RuntimeError(
-                "The document collection is empty. "
-                "Run qdrant_demo.py --reindex first."
+                "The selected collection is empty."
             )
 
-        print(
-            f"Available documents: {document_count}"
-        )
+        print(f"Available points: {document_count}")
 
         pipeline = RAGPipeline(
             embedding_client=embedding_client,
@@ -267,16 +260,13 @@ def main():
         while True:
 
             try:
-
                 question = input("You: ").strip()
 
             except (KeyboardInterrupt, EOFError):
-
                 print("\nSession ended.")
                 break
 
             if question.lower() == "exit":
-
                 print("Session ended.")
                 break
 
@@ -296,15 +286,12 @@ def main():
                 )
 
             except KeyboardInterrupt:
-
                 print("\nGeneration interrupted.\n")
 
             except Exception as error:
-
                 print(f"\nRAG request failed: {error}\n")
 
     finally:
-
         vector_store.close()
 
 

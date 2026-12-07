@@ -15,6 +15,7 @@ portalocker==4.4.2
 protobuf==7.36.2
 pydantic==2.14.4
 pydantic_core==2.50.5
+pypdf==7.3.0
 qdrant-client==1.20.0
 requests==2.34.2
 typing-inspection==0.4.5
