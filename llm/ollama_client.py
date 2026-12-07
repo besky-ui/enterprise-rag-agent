@@ -1,8 +1,13 @@
 
 import json
 from collections.abc import Iterator
+from typing import TypeVar
 
 import requests
+from pydantic import BaseModel, ValidationError
+
+
+T = TypeVar("T", bound=BaseModel)
 
 
 class OllamaClient:
@@ -40,9 +45,7 @@ class OllamaClient:
             }
         }
 
-    def chat(self, messages: list[dict[str, str]]) -> dict:
-
-        payload = self._build_payload(messages)
+    def _post(self, payload: dict) -> dict:
 
         try:
             response = requests.post(
@@ -73,6 +76,12 @@ class OllamaClient:
             raise RuntimeError(
                 f"Ollama API request failed: {error}"
             ) from error
+
+    def chat(self, messages: list[dict[str, str]]) -> dict:
+
+        payload = self._build_payload(messages)
+
+        return self._post(payload)
 
     def chat_stream(
         self,
@@ -121,4 +130,42 @@ class OllamaClient:
         except json.JSONDecodeError as error:
             raise RuntimeError(
                 "Invalid JSON received from Ollama."
+            ) from error
+
+    def chat_structured(
+        self,
+        messages: list[dict[str, str]],
+        schema: type[T]
+    ) -> T:
+
+        payload = self._build_payload(messages)
+
+        payload["format"] = schema.model_json_schema()
+        payload["options"]["temperature"] = 0.0
+
+        result = self._post(payload)
+
+        if not result.get("done"):
+            raise RuntimeError(
+                "Structured response did not complete."
+            )
+
+        if result.get("done_reason") == "length":
+            raise RuntimeError(
+                "Structured response was truncated."
+            )
+
+        content = result.get("message", {}).get("content")
+
+        if not isinstance(content, str) or not content.strip():
+            raise RuntimeError(
+                "No structured content received from Ollama."
+            )
+
+        try:
+            return schema.model_validate_json(content)
+
+        except ValidationError as error:
+            raise RuntimeError(
+                f"Structured output validation failed: {error}"
             ) from error
