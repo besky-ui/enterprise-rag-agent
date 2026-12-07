@@ -4,6 +4,7 @@ from embeddings.embedding_client import EmbeddingClient
 from llm.ollama_client import OllamaClient
 from retrieval.qdrant_store import QdrantVectorStore
 from rag.pipeline import RAGPipeline, RAGResult
+from rag.language import AMBIGUOUS_NUMBER_REASON
 
 
 def parse_arguments():
@@ -71,6 +72,7 @@ def parse_arguments():
 
     parser.add_argument("--candidate-k", type=int, default=10)
     parser.add_argument("--rrf-k", type=int, default=60)
+    parser.add_argument("--answer-language", choices=["auto", "en", "de"], default="auto")
 
     parser.add_argument(
         "--show-context",
@@ -152,10 +154,10 @@ def print_result(
 
     if result.answer is None:
 
-        print(
-            "I cannot answer this question based "
-            "on the available documents."
-        )
+        if result.rejection_reason == AMBIGUOUS_NUMBER_REASON:
+            print("What would you like to know about this number?")
+        else:
+            print("I cannot answer this question based on the available documents.")
 
         print(f"\nReason: {result.rejection_reason}")
 
@@ -215,6 +217,8 @@ def print_result(
     print(f"Context documents: {len(result.context_documents)}")
     print(f"Omitted by context budget: {len(result.retrieved_documents) - len(result.context_documents)}")
     print(f"Prompt budget (byte proxy): {result.prompt_bytes}/{result.prompt_budget}")
+    print(f"Answer language target: {result.answer_language or 'auto/unknown'}")
+    print(f"Language retries: {result.language_retries}")
     print(f"Cited sources: {len(result.sources)}")
     print(f"Answered: {result.answer is not None}\n")
 
@@ -291,7 +295,8 @@ def main():
             retrieval_mode=args.retrieval,
             candidate_k=args.candidate_k,
             rrf_k=args.rrf_k,
-            context_window=args.context
+            context_window=args.context,
+            answer_language=args.answer_language
         )
 
         if args.retrieval == "hybrid":

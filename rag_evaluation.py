@@ -10,6 +10,7 @@ from embeddings.embedding_client import EmbeddingClient
 from llm.ollama_client import OllamaClient
 from retrieval.qdrant_store import QdrantVectorStore
 from rag.pipeline import RAGPipeline
+from rag.language import AMBIGUOUS_NUMBER_REASON
 
 
 @dataclass
@@ -48,7 +49,7 @@ CASES = [
     Case("holiday_approval", "Who must approve holiday requests?", {2}, {2}, (r"manager",)),
     Case("it_helpdesk", "Where should employees report technical problems?", {4}, {4},
          (r"(help\s?desk|ticketing system)",)),
-    Case("ambiguous", "25", reject="either"),
+    Case("ambiguous", "25", reject="clarification"),
 ]
 
 
@@ -59,10 +60,11 @@ def check_result(case, result):
         abstained = result.answer is None and not ids
         # Separate a genuine rejection from a missing context budget.
         reason = result.rejection_reason or ""
-        retrieval = not result.retrieved_documents and result.generation_time == 0
+        clarification = reason == AMBIGUOUS_NUMBER_REASON and not result.retrieved_documents and result.generation_time == 0
+        retrieval = not clarification and not result.retrieved_documents and result.generation_time == 0
         generation = bool(result.context_documents) and result.generation_time > 0
         stage_ok = {"retrieval": retrieval, "generation": generation,
-                    "either": retrieval or generation}[case.reject]
+                    "either": retrieval or generation, "clarification": clarification}[case.reject]
         return {"passed": abstained and stage_ok, "abstention_ok": abstained and stage_ok,
                 "answer_checks": None, "source_checks": not ids,
                 "reason": reason, "citation_precision": None, "citation_recall": None}
@@ -111,6 +113,7 @@ def main():
                            "retrieved_ids": [d["id"] for d in result.retrieved_documents],
                            "context_ids": [d["id"] for d in result.context_documents],
                            "latency_s": result.total_time, "generation_s": result.generation_time,
+                           "answer_language": result.answer_language, "language_retries": result.language_retries,
                            **metrics}
                 except Exception as exc:
                     row = {"mode": mode, "name": case.name, "question": case.question,
@@ -122,6 +125,8 @@ def main():
                 print(f"{'PASS' if row['passed'] else 'FAIL'} | {case.name}")
                 print(f"  Answer: {row.get('answer')}")
                 print(f"  Sources: {row.get('source_ids', [])} | Context: {row.get('context_ids', [])}")
+                if row.get("language_retries"):
+                    print(f"  Language retries: {row['language_retries']}")
                 if not row['passed']:
                     print(f"  Reason: {row.get('error') or row.get('reason') or 'Answer/source rule failed'}")
             current = [r for r in rows if r['mode'] == mode]
