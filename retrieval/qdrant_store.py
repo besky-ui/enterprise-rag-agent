@@ -1,6 +1,5 @@
 
-from qdrant_client import QdrantClient
-from qdrant_client import models
+from qdrant_client import QdrantClient, models
 
 
 class QdrantVectorStore:
@@ -25,10 +24,7 @@ class QdrantVectorStore:
         if self.client.collection_exists(
             collection_name=self.collection_name
         ):
-            info = self.client.get_collection(
-                collection_name=self.collection_name
-            )
-
+            info = self.get_collection_info()
             config = info.config.params.vectors
 
             if (
@@ -52,6 +48,26 @@ class QdrantVectorStore:
         )
 
         return True
+
+    def ensure_payload_indexes(
+        self,
+        fields: list[str]
+    ) -> None:
+
+        info = self.get_collection_info()
+        existing_indexes = info.payload_schema or {}
+
+        for field in fields:
+
+            if field in existing_indexes:
+                continue
+
+            self.client.create_payload_index(
+                collection_name=self.collection_name,
+                field_name=field,
+                field_schema=models.PayloadSchemaType.KEYWORD,
+                wait=True
+            )
 
     def upsert_documents(
         self,
@@ -78,13 +94,13 @@ class QdrantVectorStore:
                 if key != "id"
             }
 
-            point = models.PointStruct(
-                id=document["id"],
-                vector=vector,
-                payload=payload
+            points.append(
+                models.PointStruct(
+                    id=document["id"],
+                    vector=vector,
+                    payload=payload
+                )
             )
-
-            points.append(point)
 
         if not points:
             return 0
@@ -101,7 +117,10 @@ class QdrantVectorStore:
         self,
         query_vector: list[float],
         top_k: int = 3,
-        score_threshold: float | None = None
+        score_threshold: float | None = None,
+        filters: dict[str, str] | None = None,
+        exact: bool = False,
+        hnsw_ef: int = 128
     ) -> list[dict]:
 
         if len(query_vector) != self.vector_size:
@@ -114,26 +133,49 @@ class QdrantVectorStore:
                 "top_k must be at least 1."
             )
 
+        if hnsw_ef < 1:
+            raise ValueError(
+                "hnsw_ef must be at least 1."
+            )
+
+        query_filter = None
+
+        if filters:
+
+            conditions = [
+                models.FieldCondition(
+                    key=key,
+                    match=models.MatchValue(value=value)
+                )
+                for key, value in filters.items()
+            ]
+
+            query_filter = models.Filter(
+                must=conditions
+            )
+
         response = self.client.query_points(
             collection_name=self.collection_name,
             query=query_vector,
+            query_filter=query_filter,
+            search_params=models.SearchParams(
+                exact=exact,
+                hnsw_ef=hnsw_ef
+            ),
             limit=top_k,
             score_threshold=score_threshold,
             with_payload=True,
             with_vectors=False
         )
 
-        results = []
-
-        for point in response.points:
-
-            results.append({
+        return [
+            {
                 **(point.payload or {}),
                 "id": point.id,
                 "score": point.score
-            })
-
-        return results
+            }
+            for point in response.points
+        ]
 
     def count(self) -> int:
 

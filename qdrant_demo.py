@@ -2,13 +2,28 @@
 import argparse
 import time
 
-from embedding_demo import DOCUMENTS
+from embedding_demo import DOCUMENTS as BASE_DOCUMENTS
 from embeddings.embedding_client import EmbeddingClient
 from retrieval.qdrant_store import QdrantVectorStore
-from qdrant_client.http.exceptions import (
-    ResponseHandlingException,
-    UnexpectedResponse
-)
+
+
+DOCUMENT_METADATA = {
+    1: {"category": "security", "language": "en"},
+    2: {"category": "hr", "language": "en"},
+    3: {"category": "hr", "language": "en"},
+    4: {"category": "it", "language": "en"},
+    5: {"category": "ai", "language": "en"},
+    6: {"category": "security", "language": "de"},
+    7: {"category": "finance", "language": "en"}
+}
+
+DOCUMENTS = [
+    {
+        **document,
+        **DOCUMENT_METADATA[document["id"]]
+    }
+    for document in BASE_DOCUMENTS
+]
 
 
 def parse_arguments():
@@ -20,21 +35,47 @@ def parse_arguments():
     parser.add_argument(
         "--top-k",
         type=int,
-        default=3,
-        help="Maximum number of search results"
+        default=3
     )
 
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.4,
-        help="Minimum cosine similarity score"
+        default=0.4
+    )
+
+    parser.add_argument(
+        "--category",
+        choices=[
+            "security",
+            "hr",
+            "it",
+            "ai",
+            "finance"
+        ],
+        default=None
+    )
+
+    parser.add_argument(
+        "--language",
+        choices=["en", "de"],
+        default=None
     )
 
     parser.add_argument(
         "--reindex",
-        action="store_true",
-        help="Regenerate and upsert document embeddings"
+        action="store_true"
+    )
+
+    parser.add_argument(
+        "--exact",
+        action="store_true"
+    )
+
+    parser.add_argument(
+        "--hnsw-ef",
+        type=int,
+        default=128
     )
 
     args = parser.parse_args()
@@ -45,6 +86,9 @@ def parse_arguments():
     if not -1.0 <= args.threshold <= 1.0:
         parser.error("--threshold must be between -1 and 1")
 
+    if args.hnsw_ef < 1:
+        parser.error("--hnsw-ef must be at least 1")
+
     return args
 
 
@@ -53,34 +97,43 @@ def main():
     args = parse_arguments()
 
     embedding_client = EmbeddingClient()
+    vector_store = QdrantVectorStore()
 
-    vector_store = QdrantVectorStore(
-        collection_name="enterprise_documents",
-        vector_size=1024
-    )
+    filters = {}
+
+    if args.category:
+        filters["category"] = args.category
+
+    if args.language:
+        filters["language"] = args.language
 
     print("\n--- QDRANT SEMANTIC SEARCH ---")
     print(f"Embedding model: {embedding_client.model}")
-    print(f"Qdrant URL: {vector_store.url}")
     print(f"Collection: {vector_store.collection_name}")
     print(f"Top-k: {args.top_k}")
-    print(f"Similarity threshold: {args.threshold}")
+    print(f"Threshold: {args.threshold}")
+    print(f"Filters: {filters or 'None'}")
+    print(f"Exact search: {args.exact}")
+    print(f"HNSW ef: {args.hnsw_ef}")
 
     try:
 
         created = vector_store.ensure_collection()
 
-        if created:
-            print("\nCollection created.")
+        print(
+            "\nCollection created."
+            if created
+            else "\nExisting collection found."
+        )
 
-        else:
-            print("\nExisting collection found.")
-
-        existing_count = vector_store.count()
+        vector_store.ensure_payload_indexes([
+            "category",
+            "language"
+        ])
 
         if (
             args.reindex
-            or existing_count != len(DOCUMENTS)
+            or vector_store.count() != len(DOCUMENTS)
         ):
 
             print("\nGenerating document embeddings...")
@@ -92,11 +145,9 @@ def main():
                 for document in DOCUMENTS
             ])
 
-            embedding_duration = (
+            embedding_time = (
                 time.perf_counter() - start_time
             )
-
-            print("Uploading vectors to Qdrant...")
 
             upload_start = time.perf_counter()
 
@@ -105,31 +156,19 @@ def main():
                 vectors=vectors
             )
 
-            upload_duration = (
+            upload_time = (
                 time.perf_counter() - upload_start
             )
 
             print("\n--- INDEXING METRICS ---")
             print(f"Indexed documents: {indexed}")
-
-            print(
-                f"Embedding duration: "
-                f"{embedding_duration:.3f} s"
-            )
-
-            print(
-                f"Database upload: "
-                f"{upload_duration:.3f} s"
-            )
+            print(f"Embedding duration: {embedding_time:.3f} s")
+            print(f"Database upload: {upload_time:.3f} s")
 
         else:
 
             print(
                 "\nReusing existing document embeddings."
-            )
-
-            print(
-                "No document embedding generation required."
             )
 
         info = vector_store.get_collection_info()
@@ -138,22 +177,20 @@ def main():
         print(f"Status: {info.status}")
         print(f"Stored points: {vector_store.count()}")
         print(f"Vector dimensions: {vector_store.vector_size}")
-        print("Distance metric: COSINE")
+        print(f"Indexed vectors: {info.indexed_vectors_count}")
+        print(f"Payload indexes: {list(info.payload_schema)}")
         print("\nType 'exit' to quit.\n")
 
         while True:
 
             try:
-
                 query = input("Search query: ").strip()
 
             except (KeyboardInterrupt, EOFError):
-
                 print("\nSession ended.")
                 break
 
             if query.lower() == "exit":
-
                 print("Session ended.")
                 break
 
@@ -177,7 +214,10 @@ def main():
                 results = vector_store.search(
                     query_vector=query_vector,
                     top_k=args.top_k,
-                    score_threshold=args.threshold
+                    score_threshold=args.threshold,
+                    filters=filters,
+                    exact=args.exact,
+                    hnsw_ef=args.hnsw_ef
                 )
 
                 search_time = (
@@ -193,27 +233,16 @@ def main():
                         "documents found.\n"
                     )
 
-                else:
+                for rank, result in enumerate(
+                    results,
+                    start=1
+                ):
 
-                    for rank, result in enumerate(
-                        results,
-                        start=1
-                    ):
-
-                        print(
-                            f"Rank {rank}: "
-                            f"{result['title']}"
-                        )
-
-                        print(
-                            f"Score: "
-                            f"{result['score']:.6f}"
-                        )
-
-                        print(
-                            f"Content: "
-                            f"{result['text']}\n"
-                        )
+                    print(f"Rank {rank}: {result['title']}")
+                    print(f"Score: {result['score']:.6f}")
+                    print(f"Category: {result.get('category')}")
+                    print(f"Language: {result.get('language')}")
+                    print(f"Content: {result['text']}\n")
 
                 print("--- PERFORMANCE METRICS ---")
 
@@ -236,21 +265,11 @@ def main():
                     f"Returned documents: {len(results)}\n"
                 )
 
-            except (
-                RuntimeError,
-                ValueError,
-                ResponseHandlingException,
-                UnexpectedResponse
-            ) as error:
+            except Exception as error:
 
                 print(f"\nSearch failed: {error}\n")
 
-    except (
-        RuntimeError,
-        ValueError,
-        ResponseHandlingException,
-        UnexpectedResponse
-    ) as error:
+    except Exception as error:
 
         print(f"\nError: {error}")
         print("Make sure Docker and Ollama are running.")
