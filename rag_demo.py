@@ -1,4 +1,3 @@
-
 import argparse
 
 from embeddings.embedding_client import EmbeddingClient
@@ -65,6 +64,15 @@ def parse_arguments():
     )
 
     parser.add_argument(
+        "--retrieval",
+        choices=["dense", "hybrid"],
+        default="hybrid"
+    )
+
+    parser.add_argument("--candidate-k", type=int, default=10)
+    parser.add_argument("--rrf-k", type=int, default=60)
+
+    parser.add_argument(
         "--show-context",
         action="store_true"
     )
@@ -82,7 +90,25 @@ def parse_arguments():
     if args.context < 512:
         parser.error("--context must be at least 512")
 
+    if args.candidate_k < 1 or args.rrf_k < 1:
+        parser.error("--candidate-k and --rrf-k must be positive")
+
+    if args.retrieval == "hybrid" and args.top_k > args.candidate_k:
+        parser.error("--top-k must not exceed --candidate-k in hybrid mode")
+
     return args
+
+
+def print_document_scores(document: dict):
+    if "rrf_score" in document:
+        print(f"RRF score: {document['rrf_score']:.6f}")
+        for mode in ("dense", "bm25"):
+            score = document.get(f"{mode}_score")
+            rank = document.get(f"{mode}_rank")
+            label = "Cosine similarity" if mode == "dense" else "BM25 score"
+            print(f"{label}: {score:.6f} (rank {rank})" if score is not None else f"{label}: N/A")
+    elif "score" in document:
+        print(f"Cosine similarity: {document['score']:.6f}")
 
 
 def print_result(
@@ -102,7 +128,7 @@ def print_result(
 
         print(f"Rank {rank}: {document['title']}")
         print(f"Document ID: {document['id']}")
-        print(f"Similarity: {document['score']:.6f}")
+        print_document_scores(document)
 
         if document.get("source"):
             print(f"File: {document['source']}")
@@ -142,7 +168,7 @@ def print_result(
     for source in result.sources:
 
         print(f"[{source['id']}] {source['title']}")
-        print(f"Similarity: {source['score']:.6f}")
+        print_document_scores(source)
         print(f"Category: {source.get('category')}")
         print(f"Language: {source.get('language')}")
 
@@ -165,7 +191,7 @@ def print_result(
     )
 
     print(
-        f"Vector retrieval: "
+        f"{result.retrieval_mode.capitalize()} retrieval (without embedding): "
         f"{result.retrieval_time:.4f} s"
     )
 
@@ -220,7 +246,11 @@ def main():
     print(f"Collection: {vector_store.collection_name}")
     print(f"Context window: {args.context}")
     print(f"Top-k: {args.top_k}")
-    print(f"Similarity threshold: {args.threshold}")
+    print(f"Retrieval: {args.retrieval}")
+    print(f"Dense similarity threshold: {args.threshold}")
+    if args.retrieval == "hybrid":
+        print(f"Candidate-k: {args.candidate_k}")
+        print(f"RRF k: {args.rrf_k}")
     print(f"Filters: {filters or 'None'}")
 
     try:
@@ -252,8 +282,16 @@ def main():
             vector_store=vector_store,
             llm_client=llm_client,
             top_k=args.top_k,
-            score_threshold=args.threshold
+            score_threshold=args.threshold,
+            retrieval_mode=args.retrieval,
+            candidate_k=args.candidate_k,
+            rrf_k=args.rrf_k
         )
+
+        if args.retrieval == "hybrid":
+            print("Building BM25 index...")
+            pipeline.prepare_retriever(filters)
+            print("BM25 index ready.")
 
         print("\nType 'exit' to quit.\n")
 

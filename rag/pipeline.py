@@ -1,4 +1,3 @@
-
 import json
 import time
 from dataclasses import dataclass
@@ -6,6 +5,7 @@ from dataclasses import dataclass
 from embeddings.embedding_client import EmbeddingClient
 from llm.ollama_client import OllamaClient
 from retrieval.qdrant_store import QdrantVectorStore
+from retrieval.hybrid_search import HybridRetriever
 from rag.schemas import GroundedAnswer
 
 
@@ -120,6 +120,7 @@ class RAGResult:
     total_time: float
 
     rejection_reason: str | None = None
+    retrieval_mode: str = "dense"
 
 
 class RAGPipeline:
@@ -130,7 +131,10 @@ class RAGPipeline:
         vector_store: QdrantVectorStore,
         llm_client: OllamaClient,
         top_k: int = 3,
-        score_threshold: float = 0.4
+        score_threshold: float = 0.4,
+        retrieval_mode: str = "dense",
+        candidate_k: int = 10,
+        rrf_k: int = 60
     ):
 
         if top_k < 1:
@@ -143,12 +147,77 @@ class RAGPipeline:
                 "score_threshold must be between -1 and 1."
             )
 
+        if retrieval_mode not in {"dense", "hybrid"}:
+            raise ValueError("Invalid retrieval mode.")
+
+        if candidate_k < 1 or rrf_k < 1:
+            raise ValueError("candidate_k and rrf_k must be positive.")
+
+        if retrieval_mode == "hybrid" and top_k > candidate_k:
+            raise ValueError("top_k must not exceed candidate_k.")
+
         self.embedding_client = embedding_client
         self.vector_store = vector_store
         self.llm_client = llm_client
 
         self.top_k = top_k
         self.score_threshold = score_threshold
+        self.retrieval_mode = retrieval_mode
+        self.candidate_k = candidate_k
+        self.rrf_k = rrf_k
+        self._hybrid_retriever: HybridRetriever | None = None
+        self._hybrid_filters: dict[str, str] | None = None
+
+    def prepare_retriever(
+        self,
+        filters: dict[str, str] | None = None
+    ) -> None:
+        """Build or reuse the BM25 index for the active filter set."""
+        if self.retrieval_mode != "hybrid":
+            return
+
+        active_filters = dict(filters or {})
+
+        if (
+            self._hybrid_retriever is None
+            or self._hybrid_filters != active_filters
+        ):
+            retriever = HybridRetriever(
+                embedding_client=self.embedding_client,
+                vector_store=self.vector_store,
+                filters=active_filters,
+                dense_threshold=self.score_threshold,
+                candidate_k=self.candidate_k,
+                rrf_k=self.rrf_k
+            )
+            self._hybrid_retriever = retriever
+            self._hybrid_filters = active_filters
+
+    def retrieve_documents(
+        self,
+        question: str,
+        query_vector: list[float],
+        filters: dict[str, str] | None = None
+    ) -> list[dict]:
+        if self.retrieval_mode == "dense":
+            return self.vector_store.search(
+                query_vector=query_vector,
+                top_k=self.top_k,
+                score_threshold=self.score_threshold,
+                filters=filters
+            )
+
+        self.prepare_retriever(filters)
+        retriever = self._hybrid_retriever
+        if retriever is None:
+            raise RuntimeError("Hybrid retriever not initialized.")
+
+        rankings = retriever.search_all(
+            query=question,
+            top_k=self.top_k,
+            query_vector=query_vector
+        )
+        return rankings["hybrid"]
 
     def build_context(
         self,
@@ -289,10 +358,9 @@ class RAGPipeline:
 
         retrieval_start = time.perf_counter()
 
-        documents = self.vector_store.search(
+        documents = self.retrieve_documents(
+            question=question,
             query_vector=query_vector,
-            top_k=self.top_k,
-            score_threshold=self.score_threshold,
             filters=filters
         )
 
@@ -312,6 +380,7 @@ class RAGPipeline:
                 embedding_time=embedding_time,
                 retrieval_time=retrieval_time,
                 generation_time=0.0,
+                retrieval_mode=self.retrieval_mode,
                 total_time=(
                     time.perf_counter() - total_start
                 ),
@@ -368,5 +437,6 @@ class RAGPipeline:
             total_time=(
                 time.perf_counter() - total_start
             ),
-            rejection_reason=rejection_reason
+            rejection_reason=rejection_reason,
+            retrieval_mode=self.retrieval_mode
         )
