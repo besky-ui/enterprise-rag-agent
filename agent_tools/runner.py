@@ -28,19 +28,21 @@ class ToolRun:
 
 
 class ToolRunner:
-    def __init__(self, client, registry: ToolRegistry, max_rounds: int = 4, max_tool_calls: int = 8):
+    def __init__(self, client, registry: ToolRegistry, max_rounds: int = 4, max_tool_calls: int = 8,
+                 system_prompt: str = SYSTEM_PROMPT):
         if max_rounds < 1 or max_tool_calls < 1:
             raise ValueError('Tool limits must be positive.')
         self.client = client
         self.registry = registry
         self.max_rounds = max_rounds
         self.max_tool_calls = max_tool_calls
+        self.system_prompt = system_prompt
 
     def run(self, question: str) -> ToolRun:
         question = question.strip()
         if not question or len(question) > 1000:
             raise ValueError('Question must contain 1–1000 characters.')
-        messages = [{'role': 'system', 'content': SYSTEM_PROMPT},
+        messages = [{'role': 'system', 'content': self.system_prompt},
                     {'role': 'user', 'content': question}]
         trace = []
         schemas = self.registry.schemas()
