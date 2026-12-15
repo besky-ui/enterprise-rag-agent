@@ -22,6 +22,7 @@ def open_runner(model: str = 'qwen2.5:7b', context: int = 4096,
             from embeddings.embedding_client import EmbeddingClient
             from retrieval.qdrant_store import QdrantVectorStore
             from rag.pipeline import RAGPipeline
+            from rag.policy_facts import vacation_facts
 
             store = QdrantVectorStore(collection_name='enterprise_documents', url=qdrant_url, vector_size=1024)
             if not store.client.collection_exists(collection_name=store.collection_name):
@@ -42,9 +43,15 @@ def open_runner(model: str = 'qwen2.5:7b', context: int = 4096,
                 record_duration("rag_embedding", result.embedding_time)
                 record_duration("rag_retrieval", result.retrieval_time)
                 record_duration("rag_generation", result.generation_time)
-                return {'ok': True, 'answer': result.answer,
-                        'sources': [{'id': s['id'], 'title': s['title']} for s in result.sources],
-                        'reason': result.rejection_reason}
+                response = {'ok': True, 'answer': result.answer,
+                            'sources': [{'id': s['id'], 'title': s['title']} for s in result.sources],
+                            'reason': result.rejection_reason}
+                # Keep extraction from the cited document separate from generated prose.
+                if result.answer and not result.rejection_reason:
+                    facts = vacation_facts(result.sources)
+                    if facts is not None:
+                        response['vacation_facts'] = facts
+                return response
 
         registry = build_registry(knowledge_handler)
         yield ToolRunner(client, registry)

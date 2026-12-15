@@ -46,9 +46,33 @@ jobs:
       - name: Run all tests (no skips)
         run: python ci_tests.py
 
+  frontend:
+    name: Frontend tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Node 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Frontend tests
+        run: npm test
+      - name: TypeScript and Vite build
+        run: npm run build
+
   container:
     name: Docker build and smoke test
-    needs: tests
+    needs: [tests, frontend]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -71,3 +95,9 @@ jobs:
           --cap-drop ALL --security-opt no-new-privileges:true
           --entrypoint python enterprise-rag-agent-api:ci
           -c "import os; from langgraph.checkpoint.sqlite import SqliteSaver; from agent_graph.supervisor import SupervisorAgent; from agent_tools.task_store import TaskStore; from embeddings.embedding_client import EmbeddingClient; from retrieval.qdrant_store import QdrantVectorStore; from rag.pipeline import RAGPipeline; from agent_api.main import app; from agent_api.config import AgentConfig; assert os.getuid() != 0; assert '/v1/query' in app.openapi()['paths']; assert AgentConfig.from_env().context == 4096; print('Container import and schema smoke test passed.')"
+      - name: Build frontend image
+        run: docker build --file frontend/Dockerfile --tag enterprise-rag-agent-frontend:ci frontend
+      - name: Validate NGINX configuration
+        run: docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true --entrypoint nginx enterprise-rag-agent-frontend:ci -t
+      - name: Full HTTP proxy smoke test (synthetic fixture)
+        run: bash frontend/tests/proxy-smoke.sh

@@ -21,7 +21,7 @@ export function makeApi(key: string, transport: typeof fetch = fetch) {
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let response: Response;
     try { response = await transport(path,{method:body === undefined?'GET':'POST',headers,body:body === undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error'}); }
-    catch { throw new Error('Cannot reach the local API. Check Docker and the Vite proxy.'); }
+    catch { throw new Error('Cannot reach the local API. Check the Docker services or local development proxy.'); }
     if (!response.ok) {
       const hints: Record<number,string> = {401:'Missing or invalid API key.',404:'Resource not found.',409:'Proposal is no longer pending or does not match. Refresh before continuing.',422:'Invalid request.',429:'Rate limit reached.',502:'Agent operation failed. Inspect backend logs.',503:'Agent busy. Try again later.'};
       throw new ApiError(response.status, hints[response.status] ?? 'API request failed.', response.headers.get('Retry-After'));
@@ -48,4 +48,23 @@ export function makeApi(key: string, transport: typeof fetch = fetch) {
       return request<Approval>(`${approvalPath(proposal.thread)}/decision`,{operation_id:proposal.operation_id,approved});
     },
   };
+}
+
+/** The API/CLI keep explicit citations for regression checks. Hide only the
+ * exact redundant, server-generated reference footer in the chat view.
+ * Never strip arbitrary bracketed numbers from answer content. */
+export function displayAnswer(result: QueryResult): string {
+  const answer = result.answer ?? 'No answer returned.';
+  if (result.status !== 'completed' || result.sources.length === 0) return answer;
+  if (result.route === 'knowledge') {
+    const refs = [...new Set(result.sources.map(s => `[${s.id}]`))].join(' ');
+    const footer = `\n\n${refs}`;
+    if (answer.endsWith(footer) && answer.slice(0, -footer.length).trim()) {
+      return answer.slice(0, -footer.length).trimEnd();
+    }
+  }
+  if (result.route === 'vacation_retrieve' && result.sources.some(s => s.id === 2 && s.title === 'Vacation Policy')) {
+    return answer.replace(/(?:Source|Quelle): Vacation Policy \[2\]\. /, '');
+  }
+  return answer;
 }
