@@ -1,0 +1,73 @@
+name: Enterprise Agent CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Python 3.14
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install locked dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Check dependencies
+        run: python -m pip check
+      - name: Compile application packages
+        run: python -m compileall -q agent_api agent_graph agent_tools embeddings ingestion llm rag retrieval tests ci_tests.py
+      - name: Run all tests (no skips)
+        run: python ci_tests.py
+
+  container:
+    name: Docker build and smoke test
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate Compose configuration
+        env:
+          # Placeholder for interpolation only. Never used to start an API.
+          ENTERPRISE_API_KEY: ci-placeholder-not-a-real-secret-0000000000
+        run: docker compose -f docker-compose.yml -f docker-compose.api.yml config --quiet
+      - name: Build API image
+        run: docker build --file Dockerfile.api --tag enterprise-rag-agent-api:ci .
+      - name: Check image dependencies
+        run: docker run --rm --network none --entrypoint python enterprise-rag-agent-api:ci -m pip check
+      - name: Smoke test image imports and API schema
+        run: >-
+          docker run --rm --network none --read-only --tmpfs /tmp
+          --cap-drop ALL --security-opt no-new-privileges:true
+          --entrypoint python enterprise-rag-agent-api:ci
+          -c "import os; from langgraph.checkpoint.sqlite import SqliteSaver; from agent_graph.supervisor import SupervisorAgent; from agent_tools.task_store import TaskStore; from embeddings.embedding_client import EmbeddingClient; from retrieval.qdrant_store import QdrantVectorStore; from rag.pipeline import RAGPipeline; from agent_api.main import app; from agent_api.config import AgentConfig; assert os.getuid() != 0; assert '/v1/query' in app.openapi()['paths']; assert AgentConfig.from_env().context == 4096; print('Container import and schema smoke test passed.')"
