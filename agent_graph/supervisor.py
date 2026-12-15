@@ -84,7 +84,7 @@ def annual_entitlement(result):
     if not any(isinstance(s, dict) and s.get('id') == 2 and s.get('title') == 'Vacation Policy' for s in sources):
         return None
     answer = result['answer'].strip()
-    match = re.fullmatch(r'(?:Employees receive )?(\d{1,3})(?: paid vacation days per year)?\.?', answer, re.I)
+    match = re.fullmatch(r'(?:(?:Employees|You) (?:receive|get|are entitled to|are allocated) )?(\d{1,3})(?: paid vacation days per year)?\.?', answer, re.I)
     if not match:
         return None
     value = int(match.group(1))
@@ -112,6 +112,38 @@ def vacation_calculate(registry, state):
     return {'trace': [*state['trace'], {'tool':'calculate','arguments':args,'result':result}],
             'node_path': [*state['node_path'], 'vacation_calculate'], 'status':'completed' if ok else 'failed', 'answer':answer}
 
+def knowledge_response(registry, question):
+    """Return RAG output and references directly, without another LLM rewrite.
+
+    A validated reference identifies retrieved evidence, not semantic entailment.
+    Failed, unanswered or malformed knowledge results never become policy answers.
+    """
+    args = {'question': question}
+    result = ScopedRegistry(registry, {'search_company_knowledge'}).execute('search_company_knowledge', args)
+    trace = [{'tool': 'search_company_knowledge', 'arguments': args, 'result': result}]
+    if not isinstance(result, dict):
+        result = {'ok': False, 'error': 'Malformed knowledge result.'}
+        trace[0]['result'] = result
+    answer = result.get('answer')
+    sources = result.get('sources')
+    # Use only the typed, positive integer IDs of this synthetic RAG corpus.
+    valid = (isinstance(sources, list) and bool(sources) and all(
+        isinstance(source, dict) and type(source.get('id')) is int and source['id'] >= 0
+        and isinstance(source.get('title'), str) and source['title'].strip()
+        for source in sources))
+    if (result.get('ok') is not True or result.get('reason') or
+            not isinstance(answer, str) or not answer.strip() or not valid):
+        from rag.language import detect_language
+        message = ('Ich konnte die Antwort nicht anhand der Unternehmensdokumente verifizieren.'
+                   if detect_language(question) == 'de' else
+                   'I could not verify the answer from company documents.')
+        return {'status': 'abstained' if result.get('ok') is True else 'failed',
+                'answer': message, 'trace': trace, 'specialist_path': ['retrieve', 'validate']}
+    ids = list(dict.fromkeys(source['id'] for source in sources))
+    return {'status': 'completed', 'answer': answer.strip() + '\n\n' + ' '.join(f'[{sid}]' for sid in ids),
+            'trace': trace, 'specialist_path': ['retrieve', 'validate', 'render']}
+
+
 class SupervisorState(TypedDict):
     question: str
     route: str
@@ -130,7 +162,7 @@ class SupervisorAgent:
         from langgraph.graph import START, END, StateGraph
         self.client, self.registry, self.stage_write = client, registry, stage_write
         self.specialists = {name: GraphAgent(client, ScopedRegistry(registry, allowed), system_prompt=prompt)
-                            for name,(allowed,prompt) in SPECIALISTS.items()}
+                            for name,(allowed,prompt) in SPECIALISTS.items() if name != 'knowledge'}
         b = StateGraph(SupervisorState)
         b.add_node('supervisor', self.route_node)
         for name in SPECIALISTS:
@@ -157,6 +189,9 @@ class SupervisorAgent:
 
     def specialist_node(self,name):
         def node(state):
+            if name == 'knowledge':
+                return {**knowledge_response(self.registry, state['question']),
+                        'node_path': [*state['node_path'], name]}
             result = self.specialists[name].run(state['question'])
             return {'status':result['status'],'answer':result['answer'],'trace':result['trace'],
                     'specialist_path':result['node_path'],'node_path':[*state['node_path'],name]}

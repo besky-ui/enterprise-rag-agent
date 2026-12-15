@@ -114,6 +114,7 @@ def main():
                            "context_ids": [d["id"] for d in result.context_documents],
                            "latency_s": result.total_time, "generation_s": result.generation_time,
                            "answer_language": result.answer_language, "language_retries": result.language_retries,
+                           "validation_retries": result.validation_retries,
                            **metrics}
                 except Exception as exc:
                     row = {"mode": mode, "name": case.name, "question": case.question,
@@ -127,6 +128,8 @@ def main():
                 print(f"  Sources: {row.get('source_ids', [])} | Context: {row.get('context_ids', [])}")
                 if row.get("language_retries"):
                     print(f"  Language retries: {row['language_retries']}")
+                if row.get("validation_retries"):
+                    print(f"  Source validation retries: {row['validation_retries']}")
                 if not row['passed']:
                     print(f"  Reason: {row.get('error') or row.get('reason') or 'Answer/source rule failed'}")
             current = [r for r in rows if r['mode'] == mode]
