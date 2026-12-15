@@ -8,6 +8,9 @@ import os
 
 from fastapi import FastAPI, Depends, HTTPException, Query, Request, Security
 from fastapi.security import APIKeyHeader
+from fastapi.exceptions import RequestValidationError
+from starlette.responses import JSONResponse
+from agent_api.security import SecurityMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from agent_api.schemas import (QueryRequest, QueryResponse, ApprovalDecision,
                                ApprovalResponse, TaskPage, TaskStatus)
@@ -19,7 +22,8 @@ logger = logging.getLogger(__name__)
 key_header = APIKeyHeader(name='X-API-Key', auto_error=False)
 
 
-def create_app(service_factory=open_service, *, api_key=None, allowed_hosts=('127.0.0.1', 'localhost')):
+def create_app(service_factory=open_service, *, api_key=None, allowed_hosts=('127.0.0.1', 'localhost'),
+               security_options=None):
     metrics = Metrics()
 
     @asynccontextmanager
@@ -35,8 +39,14 @@ def create_app(service_factory=open_service, *, api_key=None, allowed_hosts=('12
             yield
 
     app = FastAPI(title='Enterprise RAG Agent', version='0.1.0', lifespan=lifespan)
+    app.add_middleware(SecurityMiddleware, **(security_options or {}))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     app.add_middleware(ObservabilityMiddleware, metrics=metrics)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, exc):
+        # Do not reflect arbitrary input values or user-controlled field names.
+        return JSONResponse({'detail': 'Invalid request. Check the API schema.'}, status_code=422)
 
     def authorize(request: Request, key: Annotated[str | None, Security(key_header)]):
         if key is None or not key.isascii() or not compare_digest(key, request.app.state.api_key):
