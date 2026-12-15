@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from agent_tools.registry import build_registry
 from agent_tools.runner import ToolRunner
 from llm.tool_client import ToolCallingClient
+from agent_telemetry import record_duration
 
 
 @contextmanager
@@ -33,6 +34,9 @@ def open_runner(model: str = 'qwen2.5:7b', context: int = 4096,
 
             def knowledge_handler(arguments):
                 result = pipeline.ask(arguments.question)
+                record_duration("rag_embedding", result.embedding_time)
+                record_duration("rag_retrieval", result.retrieval_time)
+                record_duration("rag_generation", result.generation_time)
                 return {'ok': True, 'answer': result.answer,
                         'sources': [{'id': s['id'], 'title': s['title']} for s in result.sources],
                         'reason': result.rejection_reason}

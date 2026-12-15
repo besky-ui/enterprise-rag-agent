@@ -1,3 +1,4 @@
+from agent_telemetry import measure, count_tool
 import math
 import operator
 from collections.abc import Callable
@@ -53,7 +54,9 @@ class ToolRegistry:
             for name, (description, schema, _) in self._tools.items()
         ]
 
+    @measure("tool")
     def execute(self, name: str, arguments: dict) -> dict:
+        count_tool(name)
         if name not in self._tools:
             return {'ok': False, 'error': 'Unknown or unauthorized tool.'}
         _, schema, handler = self._tools[name]

@@ -1,8 +1,13 @@
 from llm.ollama_client import OllamaClient
+from agent_telemetry import measure
 
 
 class ToolCallingClient(OllamaClient):
     """Use Ollama's native tools API without structured-output mode."""
+
+    @measure("ollama_http")
+    def _post(self, payload):
+        return super()._post(payload)
 
     def chat_with_tools(self, messages: list[dict], tools: list[dict]) -> dict:
         payload = self._build_payload(messages, stream=False)
