@@ -11,8 +11,10 @@ from agent_telemetry import record_duration
 
 @contextmanager
 def open_runner(model: str = 'qwen2.5:7b', context: int = 4096,
-                calculator_only: bool = False):
-    client = ToolCallingClient(model=model, temperature=0.0, context_window=context)
+                calculator_only: bool = False, *, rag_model: str | None = None,
+                ollama_url: str = 'http://127.0.0.1:11434',
+                qdrant_url: str = 'http://127.0.0.1:6333'):
+    client = ToolCallingClient(model=model, base_url=ollama_url, temperature=0.0, context_window=context)
     store = None
     try:
         knowledge_handler = None
@@ -21,14 +23,17 @@ def open_runner(model: str = 'qwen2.5:7b', context: int = 4096,
             from retrieval.qdrant_store import QdrantVectorStore
             from rag.pipeline import RAGPipeline
 
-            store = QdrantVectorStore(collection_name='enterprise_documents', vector_size=1024)
+            store = QdrantVectorStore(collection_name='enterprise_documents', url=qdrant_url, vector_size=1024)
             if not store.client.collection_exists(collection_name=store.collection_name):
                 raise RuntimeError('Index enterprise_documents first.')
             store.ensure_collection()
             if not store.count():
                 raise RuntimeError('Collection is empty.')
-            pipeline = RAGPipeline(embedding_client=EmbeddingClient(), vector_store=store,
-                                   llm_client=client, retrieval_mode='hybrid',
+            # Preserve the original single-model behavior unless explicitly configured.
+            rag_client = client if not rag_model or rag_model == model else ToolCallingClient(
+                model=rag_model, base_url=ollama_url, temperature=0.0, context_window=context)
+            pipeline = RAGPipeline(embedding_client=EmbeddingClient(base_url=ollama_url), vector_store=store,
+                                   llm_client=rag_client, retrieval_mode='hybrid',
                                    context_window=context)
             pipeline.prepare_retriever()
 

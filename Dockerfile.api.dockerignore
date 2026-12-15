@@ -1,0 +1,23 @@
+# Allowlisted application code only; never copy local environment, Git or user data.
+**
+!requirements.txt
+!Dockerfile.api
+!agent_api/
+!agent_api/**/*.py
+!agent_graph/
+!agent_graph/**/*.py
+!agent_tools/
+!agent_tools/**/*.py
+!embeddings/
+!embeddings/**/*.py
+!llm/
+!llm/**/*.py
+!rag/
+!rag/**/*.py
+!retrieval/
+!retrieval/**/*.py
+!ingestion/
+!ingestion/**/*.py
+!tool_demo.py
+!agent_telemetry.py
+!schemas.py

@@ -5,6 +5,7 @@ from time import perf_counter
 from uuid import uuid4
 import os
 import re
+from agent_api.config import AgentConfig
 
 
 class NotFound(Exception):
@@ -92,10 +93,7 @@ def open_service():
     from agent_tools.task_tools import register_task_tools
     from tool_demo import open_runner
 
-    model = os.environ.get('ENTERPRISE_MODEL', 'qwen2.5:7b')
-    context = int(os.environ.get('ENTERPRISE_CONTEXT', '4096'))
-    if context < 2048:
-        raise ValueError('ENTERPRISE_CONTEXT must be at least 2048.')
+    config = AgentConfig.from_env()
     db = Path(os.environ.get('ENTERPRISE_TASK_DB', str(DEFAULT_DB))).expanduser().resolve()
     checkpoints = Path(os.environ.get('ENTERPRISE_API_CHECKPOINT_DB', str(DEFAULT_DB.parent / 'api_approval_checkpoints.sqlite3'))).expanduser().resolve()
     if db == checkpoints:
@@ -103,7 +101,9 @@ def open_service():
     checkpoints.parent.mkdir(parents=True, exist_ok=True)
     store = ApprovalTaskStore(db)
     # Separate checkpoint DB avoids resuming existing CLI workflows via the API.
-    with open_runner(model, context) as base, SqliteSaver.from_conn_string(str(checkpoints)) as saver:
+    with open_runner(config.agent_model, config.context, rag_model=config.rag_model,
+                     ollama_url=config.ollama_url, qdrant_url=config.qdrant_url) as base, \
+            SqliteSaver.from_conn_string(str(checkpoints)) as saver:
         register_task_tools(base.registry, store)  # default deny; specialists read-only
         approvals = InterruptAgent(base.client, store, saver)
         def stage(question):

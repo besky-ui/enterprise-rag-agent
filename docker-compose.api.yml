@@ -1,0 +1,37 @@
+# Overlay: use with the EXISTING docker-compose.yml; never replace its Qdrant volume.
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: enterprise-rag-agent-api:local
+    environment:
+      ENTERPRISE_API_KEY: ${ENTERPRISE_API_KEY:?Set ENTERPRISE_API_KEY in the shell}
+      ENTERPRISE_MODEL: ${ENTERPRISE_MODEL:-qwen2.5:7b}
+      ENTERPRISE_RAG_MODEL: ${ENTERPRISE_RAG_MODEL:-${ENTERPRISE_MODEL:-qwen2.5:7b}}
+      ENTERPRISE_CONTEXT: ${ENTERPRISE_CONTEXT:-4096}
+      ENTERPRISE_OLLAMA_URL: ${ENTERPRISE_OLLAMA_URL:-http://host.docker.internal:11434}
+      ENTERPRISE_QDRANT_URL: http://qdrant:6333
+      ENTERPRISE_TASK_DB: /data/tasks.sqlite3
+      ENTERPRISE_API_CHECKPOINT_DB: /data/api_approval_checkpoints.sqlite3
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - api_data:/data
+    depends_on:
+      - qdrant
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+volumes:
+  api_data:
